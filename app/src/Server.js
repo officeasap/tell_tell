@@ -56,16 +56,20 @@ dev dependencies: {
 */
 
 /**
- * MiroTalk SFU - Server component
- *
- * @link    GitHub: https://github.com/miroslavpejic85/mirotalksfu
- * @link    Official Live demo: https://sfu.mirotalk.com
- * @license For open source use: AGPLv3
- * @license For commercial or closed source, contact us at license.mirotalk@gmail.com or purchase directly via CodeCanyon
- * @license CodeCanyon: https://codecanyon.net/item/mirotalk-sfu-webrtc-realtime-video-conferences/40769970
- * @author  Miroslav Pejic - miroslav.pejic.85@gmail.com
- * @version 2.3.02
- *
+ * TELL Server — MiroTalk SFU Core with TELL Authentication Integration
+ * 
+ * TELL Platform — Deep Press Communication
+ * 
+ * Marker: (fii-tell-modify)
+ * 
+ * This file is the main Express server for the TELL platform.
+ * It contains the complete Mediasoup SFU implementation with
+ * TELL authentication middleware integrated.
+ * 
+ * Original MiroTalk SFU core preserved. Authentication layer added.
+ * 
+ * @file Server.js
+ * @module Server
  */
 
 const express = require('express');
@@ -109,6 +113,21 @@ const Mattermost = require('./Mattermost');
 const restrictAccessByIP = require('./middleware/IpWhitelist');
 const { applyEmbedHeaders, embedAllowedOrigins, embedCsp } = require('./middleware/EmbedHeaders');
 const packageJson = require('../../package.json');
+
+// ============================================================
+// TELL AUTHENTICATION INTEGRATION
+// ============================================================
+
+/**
+ * TELL Authentication Middleware
+ * 
+ * Marker: (fii-tell-modify)
+ * 
+ * These middleware functions provide authentication for TELL web routes.
+ * They are integrated alongside the existing OIDC and host protection.
+ */
+const { authenticate, optionalAuthenticate } = require('./middleware/auth');
+const { requireAuthRedirect, redirectAuthenticated } = require('./middleware/redirect');
 
 // Login attempts limit
 const rateLimit = require('express-rate-limit');
@@ -817,9 +836,17 @@ function startServer() {
         res.status(200).json({ message: config?.ui?.themes ? config.ui.themes : false });
     });
 
+    // ============================================================
+    // PUBLIC ROUTES (with optional authentication for redirects)
+    // ============================================================
+
     // main page
-    app.get('/', OIDCAuth, (req, res) => {
+    app.get('/', OIDCAuth, optionalAuthenticate, (req, res) => {
         //log.debug('/ - hostCfg ----->', hostCfg);
+        // Redirect authenticated TELL users to home
+        if (req.user) {
+            return res.redirect('/home');
+        }
         if (!OIDC.enabled && hostCfg.protected) {
             hostCfg.authenticated = false;
             res.redirect('/login');
@@ -1168,7 +1195,12 @@ function startServer() {
     });
 
     // handle login if user_auth enabled
-    app.get('/login', (req, res) => {
+    app.get('/login', optionalAuthenticate, (req, res) => {
+        // Redirect authenticated TELL users away from login page
+        if (req.user) {
+            const redirect = req.query.redirect || '/home';
+            return res.redirect(redirect);
+        }
         if (hostCfg.protected || hostCfg.user_auth) {
             return htmlInjector.injectHtml(views.login, res);
         }
@@ -1917,6 +1949,47 @@ function startServer() {
             activeRooms: activeRooms,
         });
     });
+
+    // ============================================================
+    // TELL PROTECTED ROUTES — Authentication Required
+    // ============================================================
+
+    /**
+     * TELL Protected Routes
+     * 
+     * Marker: (fii-tell-modify)
+     * 
+     * These routes require a valid JWT token from TELL authentication.
+     * Unauthenticated users are redirected to the login page.
+     */
+
+    // Home and dashboard routes
+    app.use('/home', authenticate);
+    app.use('/home/*', authenticate);
+
+    // Conversation routes
+    app.use('/conversation', authenticate);
+    app.use('/conversation/*', authenticate);
+
+    // Call routes
+    app.use('/call', authenticate);
+    app.use('/call/*', authenticate);
+
+    // Profile routes
+    app.use('/profile', authenticate);
+    app.use('/profile/*', authenticate);
+
+    // Settings routes
+    app.use('/settings', authenticate);
+    app.use('/settings/*', authenticate);
+
+    // Room view (meeting page)
+    app.use('/room', authenticate);
+    app.use('/room/*', authenticate);
+
+    // Dashboard routes
+    app.use('/dashboard', authenticate);
+    app.use('/meetings', authenticate);
 
     // not match any of page before, so 404 not found
     app.use((req, res) => {
@@ -4372,7 +4445,7 @@ function startServer() {
             const room = getRoom(socket);
 
             const DEFAULT_HOST = 'localhost';
-            const host = config?.integrations?.ngrok?.enabled
+            const host = config?.ngrok?.enabled
                 ? DEFAULT_HOST
                 : socket?.handshake?.headers?.host?.split(':')[0] || DEFAULT_HOST;
 
